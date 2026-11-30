@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="TCG Tracker">
+<meta name="theme-color" content="#0f1420">
+<title>TCG Tracker</title>
+<style>
+:root{--bg:#0f1420;--card:#1a2133;--line:#2a3350;--txt:#e8ecf5;--mut:#8b95b0;--acc:#4f8cff;--ok:#3ecf8e;--ko:#ff6b6b}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,system-ui,sans-serif;padding-bottom:calc(70px + env(safe-area-inset-bottom))}
+header{padding:calc(14px + env(safe-area-inset-top)) 16px 10px;position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin:0 0 10px}
+.row{display:flex;gap:8px}
+input,select,button{font:inherit;color:var(--txt);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+input{flex:1;min-width:0}
+button{cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+main{padding:12px 16px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;text-align:center}
+.tile img{width:100%;border-radius:8px;aspect-ratio:5/7;object-fit:cover;background:#0b0f1a}
+.tile .n{font-size:13px;margin-top:6px;font-weight:600}
+.tile .s{font-size:12px;color:var(--mut)}
+.tile .p{font-size:14px;color:var(--ok);margin-top:4px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;border-radius:0;background:none;padding:14px 4px;color:var(--mut)}
+nav button.on{color:var(--acc);font-weight:700}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;z-index:10;overflow:auto}
+.modal.show{display:block}
+.sheet{background:var(--bg);margin:30px 12px;border-radius:16px;padding:16px;border:1px solid var(--line)}
+.sheet img.big{width:60%;display:block;margin:0 auto 12px;border-radius:10px}
+.kv{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.kv span:first-child{color:var(--mut)}
+a.link{display:block;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:6px 0;color:var(--acc);text-decoration:none}
+.muted{color:var(--mut);font-size:13px}
+canvas{width:100%;height:180px;background:var(--card);border-radius:10px;border:1px solid var(--line)}
+.tot{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px;font-size:18px}
+</style>
+</head>
+<body>
+<header>
+<h1>TCG Tracker</h1>
+<div class="row">
+<select id="game"><option value="pokemon">Pokémon</option><option value="lorcana">Lorcana</option></select>
+<input id="q" placeholder="Nom de la carte…" enterkeyhint="search">
+<button class="pri" id="go">OK</button>
+</div>
+</header>
+<main id="view"></main>
+<div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
+<nav>
+<button id="t-search" class="on">Recherche</button>
+<button id="t-coll">Collection</button>
+<button id="t-wish">Wishlist</button>
+</nav>
+<script>
+const $=s=>document.querySelector(s);
+const store={
+  get(k,d){try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}},
+  set(k,v){localStorage.setItem(k,JSON.stringify(v))}
+};
+let tab='search';
+
+async function searchCards(game,q){
+  if(game==='pokemon'){
+    const url='https://api.pokemontcg.io/v2/cards?pageSize=24&q='+encodeURIComponent('name:"'+q+'*"');
+    const r=await fetch(url);const j=await r.json();
+    return (j.data||[]).map(c=>({
+      id:'pk-'+c.id,game:'pokemon',name:c.name,set:c.set.name+' '+c.number,
+      img:c.images.small,big:c.images.large,
+      prices:{
+        'TCGplayer (USD)':c.tcgplayer&&c.tcgplayer.prices?(Object.values(c.tcgplayer.prices)[0]||{}).market:null,
+        'Cardmarket tendance (EUR)':c.cardmarket&&c.cardmarket.prices?c.cardmarket.prices.trendPrice:null,
+        'Cardmarket moyenne 30j (EUR)':c.cardmarket&&c.cardmarket.prices?c.cardmarket.prices.avg30:null
+      }
+    }));
+  }
+  const r=await fetch('https://api.lorcast.com/v0/cards/search?q='+encodeURIComponent(q));
+  const j=await r.json();
+  return (j.results||[]).map(c=>({
+    id:'lc-'+c.id,game:'lorcana',name:c.name+(c.version?' - '+c.version:''),
+    set:(c.set&&c.set.name||'')+' '+(c.collector_number||''),
+    img:c.image_uris&&c.image_uris.digital?c.image_uris.digital.small:'',
+    big:c.image_uris&&c.image_uris.digital?c.image_uris.digital.large:'',
+    prices:{'Prix USD':c.prices&&c.prices.usd,'Prix USD foil':c.prices&&c.prices.usd_foil}
+  }));
+}
+
+function record(card){
+  const h=store.get('hist',{});
+  const day=new Date().toISOString().slice(0,10);
+  const main=Object.values(card.prices).find(v=>v!=null);
+  if(main==null)return;
+  h[card.id]=h[card.id]||[];
+  const last=h[card.id][h[card.id].length-1];
+  if(last&&last.d===day)last.p=+main;else h[card.id].push({d:day,p:+main});
+  store.set('hist',h);
+}
+
+function fmt(v){return v==null?'n/d':(+v).toFixed(2)}
+
+function tile(c){
+  const main=Object.values(c.prices).find(v=>v!=null);
+  return '<div class="tile" data-id="'+c.id+'"><img loading="lazy" src="'+c.img+'"><div class="n">'+c.name+'</div><div class="s">'+c.set+'</div><div class="p">'+fmt(main)+'</div></div>';
+}
+
+let cache={};
+function grid(list){
+  list.forEach(c=>cache[c.id]=c);
+  $('#view').innerHTML=list.length?'<div class="grid">'+list.map(tile).join('')+'</div>':'<p class="muted">Aucun résultat.</p>';
+  document.querySelectorAll('.tile').forEach(t=>t.onclick=()=>openCard(cache[t.dataset.id]));
+}
+
+function drawChart(points){
+  const cv=$('#chart');if(!cv)return;
+  const dpr=window.devicePixelRatio||1;
+  const w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
+  const x=cv.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,h);
+  if(points.length<2){x.fillStyle='#8b95b0';x.font='13px sans-serif';x.fillText('La courbe se construit au fil de tes visites (1 point par jour).',12,h/2);return}
+  const ps=points.map(p=>p.p),mn=Math.min(...ps),mx=Math.max(...ps),pad=18;
+  const X=i=>pad+i*(w-2*pad)/(points.length-1);
+  const Y=v=>h-pad-(mx===mn?.5:(v-mn)/(mx-mn))*(h-2*pad);
+  x.strokeStyle='#4f8cff';x.lineWidth=2;x.beginPath();
+  points.forEach((p,i)=>i?x.lineTo(X(i),Y(p.p)):x.moveTo(X(i),Y(p.p)));x.stroke();
+  x.fillStyle='#8b95b0';x.font='11px sans-serif';
+  x.fillText(mx.toFixed(2),4,12);x.fillText(mn.toFixed(2),4,h-4);
+}
+
+function popLinks(c){
+  const q=encodeURIComponent(c.name);
+  return [
+    ['Population PSA','https://www.psacard.com/pop'],
+    ['Population CGC','https://www.cgccards.com/population-report/'],
+    ['Population CCC','https://www.collectorscardcertification.com/'],
+    ['Population PCA','https://www.pcagrade.com/'],
+    ['Ventes réalisées eBay','https://www.ebay.fr/sch/i.html?_nkw='+q+'&LH_Sold=1&LH_Complete=1'],
+    ['Prix Cardmarket','https://www.cardmarket.com/fr/Pokemon/Products/Search?searchString='+q]
+  ].map(l=>'<a class="link" target="_blank" rel="noopener" href="'+l[1]+'">'+l[0]+'</a>').join('');
+}
+
+function inList(name,id){return store.get(name,[]).some(c=>c.id===id)}
+function toggle(name,card){
+  let l=store.get(name,[]);
+  l=l.some(c=>c.id===card.id)?l.filter(c=>c.id!==card.id):l.concat([card]);
+  store.set(name,l);
+}
+
+function openCard(c){
+  record(c);
+  const h=(store.get('hist',{})[c.id])||[];
+  $('#sheet').innerHTML=
+    '<button id="close">Fermer</button><h2>'+c.name+'</h2><p class="muted">'+c.set+'</p>'+
+    '<img class="big" src="'+c.big+'">'+
+    Object.entries(c.prices).map(([k,v])=>'<div class="kv"><span>'+k+'</span><span>'+fmt(v)+'</span></div>').join('')+
+    '<h3>Évolution du prix</h3><canvas id="chart"></canvas>'+
+    '<div class="row" style="margin:12px 0"><button id="addc">'+(inList('coll',c.id)?'Retirer de la collection':'Ajouter à la collection')+'</button><button id="addw">'+(inList('wish',c.id)?'Retirer wishlist':'Wishlist')+'</button></div>'+
+    '<h3>Rapports de population et ventes</h3>'+popLinks(c);
+  $('#modal').classList.add('show');
+  drawChart(h);
+  $('#close').onclick=()=>$('#modal').classList.remove('show');
+  $('#addc').onclick=()=>{toggle('coll',c);openCard(c)};
+  $('#addw').onclick=()=>{toggle('wish',c);openCard(c)};
+}
+
+function showList(name){
+  const l=store.get(name,[]);
+  const hist=store.get('hist',{});
+  let html='';
+  if(name==='coll'){
+    const tot=l.reduce((s,c)=>{const hp=hist[c.id];return s+(hp&&hp.length?hp[hp.length-1].p:0)},0);
+    html='<div class="tot">Valeur estimée : '+tot.toFixed(2)+' ('+l.length+' cartes)</div>';
+  }
+  grid(l);
+  $('#view').insertAdjacentHTML('afterbegin',html);
+}
+
+function setTab(t){
+  tab=t;
+  ['search','coll','wish'].forEach(k=>$('#t-'+k).classList.toggle('on',k===t));
+  if(t==='search'){$('#view').innerHTML='<p class="muted">Choisis un jeu, tape un nom de carte puis valide.</p>'}
+  else showList(t);
+}
+
+async function run(){
+  const q=$('#q').value.trim();if(!q)return;
+  setTab('search');
+  $('#view').innerHTML='<p class="muted">Recherche…</p>';
+  try{grid(await searchCards($('#game').value,q))}
+  catch(e){$('#view').innerHTML='<p class="muted">Erreur de connexion. Réessaie.</p>'}
+}
+$('#go').onclick=run;
+$('#q').addEventListener('keydown',e=>{if(e.key==='Enter')run()});
+$('#t-search').onclick=()=>setTab('search');
+$('#t-coll').onclick=()=>setTab('coll');
+$('#t-wish').onclick=()=>setTab('wish');
+$('#modal').onclick=e=>{if(e.target.id==='modal')$('#modal').classList.remove('show')};
+setTab('search');
+</script>
+</body>
+</html>
